@@ -18,40 +18,30 @@ import {
 } from '../config';
 import {
   PROTOCOL_VERSION,
-  type BatchEvent,
   type IngestEvent,
-  type KeyStroke,
-  type SensorSample,
   type SessionEndEvent,
   type SessionStartEvent,
 } from '../lib/protocol';
+import { BatchUpload } from '../lib/batch-upload';
 import { resolveReceiverUrl } from '../lib/receiver-url';
 import { createSessionId } from '../lib/session-id';
 import { keyFromEdit, diffText } from '../lib/text-diff';
-import { epochNow, perfNow, round3, round5, round6, sleep } from '../lib/time';
+import { perfNow, round3, round5, round6, sleep } from '../lib/time';
 import { postJson, probeReceiver } from '../lib/transport';
 import type { CaptureStats, Phase, SavedSession } from '../types';
 
-type SessionClock = {
+type RecordingSession = {
   id: string;
-  startedAt: number;
   startPerf: number;
-};
-
-type PendingBuffers = {
-  accelerometer: SensorSample[];
-  gyroscope: SensorSample[];
-  keys: KeyStroke[];
+  upload: BatchUpload;
+  startEvent: SessionStartEvent;
+  startAccepted: Promise<boolean>;
 };
 
 const EMPTY_STATS: CaptureStats = {
-  accelerometer: 0,
-  gyroscope: 0,
   keys: 0,
   accelerometerHz: 0,
   gyroscopeHz: 0,
-  pending: 0,
-  batches: 0,
 };
 
 /**
@@ -77,8 +67,7 @@ export function useTypingCapture(width: number, height: number) {
   // Mutable state that must not trigger re-renders on every sensor sample.
   const textRef = useRef('');
   const recordingRef = useRef(false);
-  const sessionRef = useRef<SessionClock | null>(null);
-  const pendingRef = useRef<PendingBuffers>({ accelerometer: [], gyroscope: [], keys: [] });
+  const sessionRef = useRef<RecordingSession | null>(null);
   const totalsRef = useRef({ accelerometer: 0, gyroscope: 0, keys: 0 });
   const rateRef = useRef({
     perf: 0,
@@ -87,8 +76,6 @@ export function useTypingCapture(width: number, height: number) {
     accelerometerHz: 0,
     gyroscopeHz: 0,
   });
-  const seqRef = useRef(0);
-  const sendingRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const subscriptionsRef = useRef<{ remove: () => void }[]>([]);
   const inputRef = useRef<TextInputInstance>(null);
@@ -101,12 +88,18 @@ export function useTypingCapture(width: number, height: number) {
     return session ? round3(perfNow() - session.startPerf) : 0;
   };
 
-  async function ingest(event: IngestEvent, timeoutMs = REQUEST_TIMEOUT_MS): Promise<Response> {
-    if (!receiverUrl) throw new Error('Receiver URL is not configured');
-    return postJson(`${receiverUrl}/ingest`, event, timeoutMs);
+  async function ingest(event: IngestEvent, timeoutMs = REQUEST_TIMEOUT_MS): Promise<boolean> {
+    if (!receiverUrl) return false;
+    try {
+      const response = await postJson(`${receiverUrl}/ingest`, event, timeoutMs);
+      setReceiverOnline(response.ok);
+      return response.ok;
+    } catch {
+      setReceiverOnline(false);
+      return false;
+    }
   }
 
-  // --- receiver health check on mount --------------------------------------
   useEffect(() => {
     let alive = true;
     if (!receiverUrl) return;
@@ -118,10 +111,10 @@ export function useTypingCapture(width: number, height: number) {
     };
   }, [receiverUrl]);
 
-  // --- cleanup on unmount ---------------------------------------------------
   useEffect(() => {
     return () => {
       recordingRef.current = false;
+      sessionRef.current = null;
       if (timerRef.current) clearInterval(timerRef.current);
       subscriptionsRef.current.forEach((subscription) => subscription.remove());
       subscriptionsRef.current = [];
@@ -138,48 +131,6 @@ export function useTypingCapture(width: number, height: number) {
     void probeReceiver(receiverUrl).then(setReceiverOnline);
   }
 
-  // --- batched upload -------------------------------------------------------
-  async function flushBatch(): Promise<boolean> {
-    if (sendingRef.current) return false;
-    const pending = pendingRef.current;
-    if (!pending.accelerometer.length && !pending.gyroscope.length && !pending.keys.length) {
-      return true;
-    }
-    const session = sessionRef.current;
-    if (!session || !receiverUrl) return false;
-
-    sendingRef.current = true;
-    const batch: BatchEvent = {
-      kind: 'batch',
-      protocolVersion: PROTOCOL_VERSION,
-      sessionId: session.id,
-      seq: seqRef.current++,
-      sentAt: epochNow(),
-      accelerometer: pending.accelerometer,
-      gyroscope: pending.gyroscope,
-      keys: pending.keys,
-    };
-    pending.accelerometer = [];
-    pending.gyroscope = [];
-    pending.keys = [];
-
-    try {
-      const response = await ingest(batch);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      setReceiverOnline(true);
-      return true;
-    } catch {
-      // Put unsent data back in front of anything newer and retry next tick.
-      pending.keys = batch.keys.concat(pending.keys);
-      pending.accelerometer = batch.accelerometer.concat(pending.accelerometer);
-      pending.gyroscope = batch.gyroscope.concat(pending.gyroscope);
-      setReceiverOnline(false);
-      return false;
-    } finally {
-      sendingRef.current = false;
-    }
-  }
-
   function updateStats() {
     const now = perfNow();
     const rate = rateRef.current;
@@ -191,26 +142,20 @@ export function useTypingCapture(width: number, height: number) {
       rate.accelerometer = totalsRef.current.accelerometer;
       rate.gyroscope = totalsRef.current.gyroscope;
     }
-    const pending = pendingRef.current;
     setStats({
-      accelerometer: totalsRef.current.accelerometer,
-      gyroscope: totalsRef.current.gyroscope,
       keys: totalsRef.current.keys,
       accelerometerHz: rate.accelerometerHz,
       gyroscopeHz: rate.gyroscopeHz,
-      pending: pending.accelerometer.length + pending.gyroscope.length + pending.keys.length,
-      batches: seqRef.current,
     });
   }
 
-  // --- text input edits -----------------------------------------------------
   function handleTextChange(next: string) {
     const prev = textRef.current;
     if (next === prev) return;
 
     if (recordingRef.current && sessionRef.current) {
       const edit = diffText(prev, next);
-      pendingRef.current.keys.push({
+      sessionRef.current.upload.pending.keys.push({
         tMs: elapsedMs(),
         key: keyFromEdit(edit.inserted, edit.removed),
         inserted: edit.inserted,
@@ -225,15 +170,29 @@ export function useTypingCapture(width: number, height: number) {
     setText(next);
   }
 
-  // --- start / stop ---------------------------------------------------------
   async function startRecording() {
-    if (recordingRef.current || phase === 'recording' || phase === 'stopping') return;
+    if (sessionRef.current) return;
 
     const startPerf = perfNow();
-    const startedAt = epochNow();
+    const startedAt = Date.now();
     const id = createSessionId();
-    sessionRef.current = { id, startedAt, startPerf };
-    pendingRef.current = { accelerometer: [], gyroscope: [], keys: [] };
+    const upload = new BatchUpload(id, ingest);
+    const startEvent: SessionStartEvent = {
+      kind: 'session_start',
+      protocolVersion: PROTOCOL_VERSION,
+      sessionId: id,
+      startedAt,
+      device: {
+        model: Device.modelName ?? 'unknown',
+        os: `${Platform.OS} ${Device.osVersion ?? Platform.Version}`,
+      },
+      screen: { width, height },
+      sensorIntervalMs: SAMPLE_INTERVAL_MS,
+      keyboard: 'system',
+      app: { name: APP_NAME, version: APP_VERSION },
+    };
+    const session = { id, startPerf, upload, startEvent, startAccepted: ingest(startEvent) };
+    sessionRef.current = session;
     totalsRef.current = { accelerometer: 0, gyroscope: 0, keys: 0 };
     rateRef.current = {
       perf: startPerf,
@@ -242,7 +201,6 @@ export function useTypingCapture(width: number, height: number) {
       accelerometerHz: 0,
       gyroscopeHz: 0,
     };
-    seqRef.current = 0;
     traceRef.current = [];
     gravityBaselineRef.current = 0;
     textRef.current = '';
@@ -259,6 +217,7 @@ export function useTypingCapture(width: number, height: number) {
     } catch {
       // Keeping the screen awake is best-effort.
     }
+    if (!recordingRef.current || sessionRef.current !== session) return;
 
     // Open the standard system keyboard on the now-editable TextInput.
     requestAnimationFrame(() => inputRef.current?.focus());
@@ -268,7 +227,7 @@ export function useTypingCapture(width: number, height: number) {
 
     const accelerometerSub = Accelerometer.addListener(({ x, y, z, timestamp }) => {
       if (!recordingRef.current) return;
-      pendingRef.current.accelerometer.push([
+      upload.pending.accelerometer.push([
         elapsedMs(),
         round6(timestamp),
         round5(x),
@@ -288,7 +247,7 @@ export function useTypingCapture(width: number, height: number) {
     });
     const gyroscopeSub = Gyroscope.addListener(({ x, y, z, timestamp }) => {
       if (!recordingRef.current) return;
-      pendingRef.current.gyroscope.push([
+      upload.pending.gyroscope.push([
         elapsedMs(),
         round6(timestamp),
         round5(x),
@@ -299,36 +258,17 @@ export function useTypingCapture(width: number, height: number) {
     });
     subscriptionsRef.current = [accelerometerSub, gyroscopeSub];
 
-    const startEvent: SessionStartEvent = {
-      kind: 'session_start',
-      protocolVersion: PROTOCOL_VERSION,
-      sessionId: id,
-      startedAt,
-      device: {
-        model: Device.modelName ?? 'unknown',
-        os: `${Platform.OS} ${Device.osVersion ?? Platform.Version}`,
-      },
-      screen: { width, height },
-      sensorIntervalMs: SAMPLE_INTERVAL_MS,
-      keyboard: 'system',
-      app: { name: APP_NAME, version: APP_VERSION },
-    };
-    void ingest(startEvent)
-      .then((response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        setReceiverOnline(true);
-      })
-      .catch(() => setReceiverOnline(false));
-
     timerRef.current = setInterval(() => {
       updateStats();
-      void flushBatch();
+      void upload.flush();
     }, FLUSH_INTERVAL_MS);
   }
 
   async function stopRecording() {
     if (!sessionRef.current || !recordingRef.current) return;
     const session = sessionRef.current;
+    const endedAt = Date.now();
+    const durationMs = Math.round(perfNow() - session.startPerf);
     setPhase('stopping');
     recordingRef.current = false;
     inputRef.current?.blur();
@@ -345,49 +285,30 @@ export function useTypingCapture(width: number, height: number) {
       // ignore
     }
 
-    const durationMs = Math.round(perfNow() - session.startPerf);
     const seconds = durationMs / 1000;
-
-    // Let any in-flight request finish (a tunnel can be slow), then send what is left.
-    let guard = 0;
-    while (sendingRef.current && guard++ < 240) await sleep(50);
-
-    let flushed = await flushBatch();
+    let flushed = await session.upload.drain();
     for (let attempt = 0; !flushed && attempt < 4; attempt++) {
       await sleep(600);
-      flushed = await flushBatch();
+      flushed = await session.upload.drain();
     }
 
     let endOk = false;
-    if (flushed) {
+    if (flushed && ((await session.startAccepted) || (await ingest(session.startEvent)))) {
       const endEvent: SessionEndEvent = {
         kind: 'session_end',
         protocolVersion: PROTOCOL_VERSION,
         sessionId: session.id,
-        endedAt: epochNow(),
+        endedAt,
         durationMs,
         text: textRef.current,
         keyCount: totalsRef.current.keys,
       };
-      try {
-        const response = await ingest(endEvent, 10000);
-        endOk = response.ok;
-      } catch {
-        endOk = false;
-      }
+      endOk = await ingest(endEvent, 10000);
+      if (!endOk) endOk = await ingest(endEvent, 10000);
     }
 
     const totals = totalsRef.current;
-    const pending = pendingRef.current;
-    setStats({
-      accelerometer: totals.accelerometer,
-      gyroscope: totals.gyroscope,
-      keys: totals.keys,
-      accelerometerHz: 0,
-      gyroscopeHz: 0,
-      pending: pending.accelerometer.length + pending.gyroscope.length + pending.keys.length,
-      batches: seqRef.current,
-    });
+    setStats({ ...EMPTY_STATS, keys: totals.keys });
     sessionRef.current = null;
 
     if (flushed && endOk) {

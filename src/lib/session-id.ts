@@ -1,7 +1,4 @@
-/**
- * Session identifiers look like `s_20261218_215238`: a local-time timestamp
- * that is easy to read and safe to use as a file name.
- */
+/** The timestamp sorts captures locally; the suffix distinguishes simultaneous starts. */
 export function createSessionId(date: Date = new Date()): string {
   const pad = (value: number) => String(value).padStart(2, '0');
   const y = date.getFullYear();
@@ -10,5 +7,6 @@ export function createSessionId(date: Date = new Date()): string {
   const h = pad(date.getHours());
   const mi = pad(date.getMinutes());
   const s = pad(date.getSeconds());
-  return `s_${y}${mo}${d}_${h}${mi}${s}`;
+  const suffix = Math.floor(Math.random() * 2 ** 32).toString(16).padStart(8, '0');
+  return `s_${y}${mo}${d}_${h}${mi}${s}_${suffix}`;
 }
