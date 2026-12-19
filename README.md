@@ -1,3 +1,5 @@
+![Taptrace: phone motion and typed text on one timeline](.github/assets/banner.png)
+
 # Taptrace
 
 Taptrace records phone motion and text on the same timeline. Start a session,
