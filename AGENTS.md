@@ -25,13 +25,12 @@ Run lint, typecheck, and tests before declaring any task done.
 - `src/lib/` — pure helpers (`receiver-url`, `text-diff`, `session-id`, `time`), transport, and the `/ingest` protocol (`protocol.ts`).
 - `receiver/session-store.mjs` — validates events, deduplicates batch `seq`, merges samples/keys, writes `captures/<sessionId>.json`.
 - `receiver/server.mjs` — HTTP layer (`/health`, `/sessions`, `/ingest`).
-- `tools/` — optional Python analysis scripts reading the final JSON capture.
 - `metro.config.js` — proxies `/health`, `/ingest`, `/sessions` to the local receiver so Expo tunnels work.
 
 ## Rules
 
 - Expo ships breaking changes every SDK release. Before changing Expo/React Native APIs, check the installed `expo` version and the versioned docs at `https://docs.expo.dev/versions/v58.0.0/`.
-- Keep `src/lib/protocol.ts`, `receiver/session-store.mjs`, the README capture format, and `tools/` in sync when the data format changes. Bump `PROTOCOL_VERSION` / `CAPTURE_SCHEMA_VERSION` for breaking changes.
+- Keep `src/lib/protocol.ts`, `receiver/session-store.mjs`, and the README capture format in sync when the data format changes. Bump `PROTOCOL_VERSION` / `CAPTURE_SCHEMA_VERSION` for breaking changes.
 - Never hardcode personal LAN IPs, device names, capture files, or QR codes. Use `EXPO_PUBLIC_RECEIVER_URL` for overrides.
 - `captures/` holds real typed text and is gitignored — never commit it or use real captures in tests.
 - Receiver logs must not print typed text. Tests must use temporary directories and synthetic data.

@@ -6,7 +6,7 @@
   "private": true,
   "main": "index.ts",
   "engines": {
-    "node": ">=20"
+    "node": "^22.13.0 || ^24.3.0 || >=26.0.0"
   },
   "scripts": {
     "start": "expo start",
@@ -18,7 +18,7 @@
     "typecheck": "tsc --noEmit",
     "test": "npm run test:app && npm run test:receiver",
     "test:app": "vitest run",
-    "test:receiver": "node --test receiver"
+    "test:receiver": "node --test receiver/*.test.mjs"
   },
   "dependencies": {
     "expo": "~58.1.4",
