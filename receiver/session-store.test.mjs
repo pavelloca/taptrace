@@ -143,6 +143,20 @@ describe('SessionStore', () => {
     assert.equal(result.totalAccelerometer, 1);
   });
 
+  test('a completed capture survives duplicate ends and reuse of its id after restart', () => {
+    store.ingest(sessionStart());
+    store.ingest(batch(0));
+    store.ingest(sessionEnd());
+    const file = path.join(capturesDir, `${SESSION_ID}.json`);
+    const original = readFileSync(file);
+    const restarted = new SessionStore({ capturesDir });
+    assert.equal(restarted.ingest(sessionEnd()).duplicate, true);
+    for (const event of [sessionStart(), batch(0), sessionEnd({ text: 'another session' })]) {
+      assert.throws(() => restarted.ingest(event), { status: 409 });
+    }
+    assert.deepEqual(readFileSync(file), original);
+  });
+
   test('ignores a duplicate session_start but keeps the first one', () => {
     store.ingest(sessionStart());
     const second = store.ingest(sessionStart({ device: { model: 'other', os: 'x' } }));

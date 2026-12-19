@@ -1,4 +1,5 @@
-import { mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 /** Version of the `/ingest` wire protocol accepted by this receiver. */
@@ -28,6 +29,11 @@ const isFiniteNumber = (value) => typeof value === 'number' && Number.isFinite(v
 
 function assertFiniteNumber(value, field) {
   if (!isFiniteNumber(value)) throw new IngestError(400, `${field} must be a finite number`);
+}
+
+function assertTimestamp(value, field) {
+  assertFiniteNumber(value, field);
+  if (Number.isNaN(new Date(value).getTime())) throw new IngestError(400, `invalid ${field}`);
 }
 
 function assertString(value, field) {
@@ -63,7 +69,7 @@ function assertKeyStrokes(value) {
 }
 
 function parseSessionStart(event) {
-  assertFiniteNumber(event.startedAt, 'startedAt');
+  assertTimestamp(event.startedAt, 'startedAt');
   assertFiniteNumber(event.sensorIntervalMs, 'sensorIntervalMs');
 
   if (!isRecord(event.device)) throw new IngestError(400, 'device must be an object');
@@ -94,29 +100,25 @@ function createSession(sessionId, receivedAt) {
   return {
     sessionId,
     start: null,
-    end: null,
     accelerometer: [],
     gyroscope: [],
     keys: [],
     seenSequences: new Set(),
-    batches: 0,
     firstReceivedAt: receivedAt,
   };
 }
 
-function buildCapture(session) {
+function buildCapture(session, end) {
   const start = session.start;
-  const end = session.end;
   const startedAtMs = start?.startedAt ?? session.firstReceivedAt;
-  const endedAtMs = end?.endedAt ?? Date.now();
 
   return {
     schemaVersion: CAPTURE_SCHEMA_VERSION,
     app: start?.app ?? null,
     sessionId: session.sessionId,
     startedAt: new Date(startedAtMs).toISOString(),
-    endedAt: new Date(endedAtMs).toISOString(),
-    durationMs: end?.durationMs ?? Math.max(0, endedAtMs - startedAtMs),
+    endedAt: new Date(end.endedAt).toISOString(),
+    durationMs: end.durationMs,
     device: start?.device ?? null,
     screen: start?.screen ?? null,
     sensorIntervalMs: start?.sensorIntervalMs ?? null,
@@ -137,7 +139,7 @@ function buildCapture(session) {
       gyroscope: ['tMs', 'sensorTimeS', 'x', 'y', 'z'],
       keys: ['tMs', 'key', 'inserted', 'removed', 'at', 'textLen'],
     },
-    text: end?.text ?? '',
+    text: end.text,
     accelerometer: session.accelerometer,
     gyroscope: session.gyroscope,
     keys: session.keys,
@@ -157,13 +159,6 @@ export class SessionStore {
     this.sessions = new Map();
   }
 
-  /**
-   * Apply one protocol event.
-   * @returns {{ sessionId: string, kind: string, duplicate: boolean, batch?: number,
-   *   seq?: number, accelerometer?: number, gyroscope?: number, keys?: number,
-   *   totalKeys?: number, totalAccelerometer?: number, totalGyroscope?: number,
-   *   durationMs?: number, savedFile?: string, deviceModel?: string, keyboard?: string }}
-   */
   ingest(event, receivedAt = Date.now()) {
     if (!isRecord(event)) throw new IngestError(400, 'event must be a JSON object');
 
@@ -174,16 +169,25 @@ export class SessionStore {
       throw new IngestError(400, `unsupported protocolVersion (expected ${PROTOCOL_VERSION})`);
     }
 
-    let session = this.sessions.get(sessionId);
-    if (!session) {
-      session = createSession(sessionId, receivedAt);
-      this.sessions.set(sessionId, session);
+    const file = path.join(this.capturesDir, `${sessionId}.json`);
+    const active = this.sessions.get(sessionId);
+    if (!active && existsSync(file)) {
+      if (kind === 'session_end') {
+        const saved = JSON.parse(readFileSync(file, 'utf8'));
+        if (Date.parse(saved.endedAt) === event.endedAt && saved.durationMs === event.durationMs &&
+            saved.text === event.text) {
+          return { sessionId, kind, duplicate: true };
+        }
+      }
+      throw new IngestError(409, 'session already saved');
     }
+    const session = active ?? createSession(sessionId, receivedAt);
 
     if (kind === 'session_start') {
       const start = parseSessionStart(event);
       const duplicate = session.start !== null;
       if (!duplicate) session.start = start;
+      this.sessions.set(sessionId, session);
       return {
         sessionId,
         kind,
@@ -194,10 +198,12 @@ export class SessionStore {
     }
 
     if (kind === 'batch') {
-      return this.#ingestBatch(session, event);
+      const result = this.#ingestBatch(session, event);
+      this.sessions.set(sessionId, session);
+      return result;
     }
 
-    return this.#ingestSessionEnd(session, event, receivedAt);
+    return this.#ingestSessionEnd(session, event, file);
   }
 
   #ingestBatch(session, event) {
@@ -212,16 +218,15 @@ export class SessionStore {
       return { sessionId: session.sessionId, kind: 'batch', duplicate: true, seq: event.seq };
     }
     session.seenSequences.add(event.seq);
-    session.batches += 1;
-    session.accelerometer.push(...accelerometer);
-    session.gyroscope.push(...gyroscope);
-    session.keys.push(...keys);
+    for (const sample of accelerometer) session.accelerometer.push(sample);
+    for (const sample of gyroscope) session.gyroscope.push(sample);
+    for (const key of keys) session.keys.push(key);
 
     return {
       sessionId: session.sessionId,
       kind: 'batch',
       duplicate: false,
-      batch: session.batches,
+      batch: session.seenSequences.size,
       seq: event.seq,
       accelerometer: accelerometer.length,
       gyroscope: gyroscope.length,
@@ -229,38 +234,34 @@ export class SessionStore {
     };
   }
 
-  #ingestSessionEnd(session, event, receivedAt) {
+  #ingestSessionEnd(session, event, finalPath) {
     assertString(event.text, 'text');
     assertFiniteNumber(event.durationMs, 'durationMs');
-    assertFiniteNumber(event.endedAt, 'endedAt');
-
-    const duplicate = session.end !== null;
-    if (!duplicate) {
-      session.end = {
-        text: event.text,
-        durationMs: event.durationMs,
-        endedAt: event.endedAt,
-      };
+    assertTimestamp(event.endedAt, 'endedAt');
+    const capture = buildCapture(session, event);
+    const tempPath = path.join(this.capturesDir, `.${randomUUID()}.tmp`);
+    try {
+      writeFileSync(tempPath, `${JSON.stringify(capture)}\n`, { flag: 'wx', mode: 0o600 });
+      // Publish a complete file without replacing a capture from another receiver.
+      linkSync(tempPath, finalPath);
+    } catch (error) {
+      if (error.code === 'EEXIST') throw new IngestError(409, 'session already saved');
+      throw error;
+    } finally {
+      rmSync(tempPath, { force: true });
     }
-
-    const capture = buildCapture(session);
-    const fileName = `${session.sessionId}.json`;
-    const finalPath = path.join(this.capturesDir, fileName);
-    const tempPath = path.join(this.capturesDir, `.${session.sessionId}.${receivedAt}.tmp`);
-    writeFileSync(tempPath, `${JSON.stringify(capture)}\n`, 'utf8');
-    renameSync(tempPath, finalPath);
 
     this.sessions.delete(session.sessionId);
 
     return {
       sessionId: session.sessionId,
       kind: 'session_end',
-      duplicate,
+      duplicate: false,
       totalKeys: capture.counts.keys,
       totalAccelerometer: capture.counts.accelerometer,
       totalGyroscope: capture.counts.gyroscope,
       durationMs: capture.durationMs,
-      savedFile: fileName,
+      savedFile: path.basename(finalPath),
     };
   }
 
