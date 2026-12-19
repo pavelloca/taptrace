@@ -21,6 +21,19 @@ import { useTypingCapture } from '../hooks/useTypingCapture';
 import { colors } from '../theme';
 import { styles } from './captureScreen.styles';
 
+function Metric({ label, value }: { label: string; value: string | number }) {
+  return (
+    <View style={styles.metric}>
+      <Text style={styles.metricValue} numberOfLines={1}>{value}</Text>
+      <Text style={styles.metricLabel}>{label}</Text>
+    </View>
+  );
+}
+
+function formatRate(hz: number): string {
+  return hz > 0 ? `${hz} Hz` : '—';
+}
+
 export function CaptureScreen() {
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -59,26 +72,20 @@ export function CaptureScreen() {
   }, []);
   const compact = keyboardOpen;
 
-  const receiverLabel =
-    receiverOnline === null
-      ? 'Checking receiver…'
-      : receiverOnline
-        ? 'Receiver online'
-        : 'Receiver offline';
-  const receiverA11y =
-    receiverOnline === null ? 'checking' : receiverOnline ? 'connected' : 'offline';
+  let receiverLabel = 'Checking receiver…';
+  if (receiverOnline !== null) receiverLabel = receiverOnline ? 'Receiver online' : 'Receiver offline';
 
   let stateTitle = 'Ready to record';
   let stateSub = 'Type on the keyboard. Motion and text are saved as JSON on your computer.';
   if (isRecording) {
     stateTitle = 'Recording';
-    stateSub = 'Type on the keyboard. Every keypress is timestamped.';
+    stateSub = 'Motion samples and edits to this text are timestamped.';
   } else if (phase === 'stopping') {
     stateTitle = 'Saving…';
     stateSub = 'Sending the remaining samples to the receiver.';
   } else if (phase === 'saved' && saved) {
     stateTitle = 'Saved';
-    stateSub = `${saved.keys} keys in ${saved.seconds.toFixed(1)} s — saved to captures/${saved.id}.json.`;
+    stateSub = `${saved.seconds.toFixed(1)} s recorded · ${saved.id}.json`;
   } else if (phase === 'error') {
     stateTitle = 'Not saved';
     stateSub =
@@ -107,7 +114,7 @@ export function CaptureScreen() {
               hitSlop={8}
               style={({ pressed }) => [styles.pill, pressed && styles.pillPressed]}
               accessibilityRole="button"
-              accessibilityLabel={`Receiver connection: ${receiverA11y}`}
+              accessibilityLabel={receiverLabel}
               accessibilityHint="Checks the connection again"
             >
               <View
@@ -179,7 +186,6 @@ export function CaptureScreen() {
               placeholder={isRecording ? 'Start typing…' : 'Your words will appear here.'}
               placeholderTextColor={colors.faint}
               selectionColor={colors.accent}
-              allowFontScaling={false}
               underlineColorAndroid="transparent"
               accessibilityLabel="Transcript"
             />
@@ -196,36 +202,18 @@ export function CaptureScreen() {
           <View style={[styles.telemetry, compact && styles.telemetryCompact]}>
             <View style={styles.traceCol}>
               <LiveTrace buffer={traceRef} active={isRecording} />
-              <Text style={styles.traceLabel}>Tap signal</Text>
+              <Text style={styles.traceLabel}>Motion</Text>
             </View>
             <View style={styles.vRule} />
             <View style={styles.metrics}>
-              <View style={styles.metric}>
-                <Text style={styles.metricValue} numberOfLines={1}>
-                  {stats.keys}
-                </Text>
-                <Text style={styles.metricLabel}>Keys</Text>
-              </View>
-              <View style={styles.metric}>
-                <Text style={styles.metricValue} numberOfLines={1}>
-                  {stats.accelerometerHz > 0 ? `${stats.accelerometerHz} Hz` : '—'}
-                </Text>
-                <Text style={styles.metricLabel}>Accel</Text>
-              </View>
-              <View style={styles.metric}>
-                <Text style={styles.metricValue} numberOfLines={1}>
-                  {stats.gyroscopeHz > 0 ? `${stats.gyroscopeHz} Hz` : '—'}
-                </Text>
-                <Text style={styles.metricLabel}>Gyro</Text>
-              </View>
+              <Metric label="Edits" value={stats.keys} />
+              <Metric label="Accel" value={formatRate(stats.accelerometerHz)} />
+              <Metric label="Gyro" value={formatRate(stats.gyroscopeHz)} />
             </View>
           </View>
 
           <Pressable
-            onPress={() => {
-              if (isRecording) void stopRecording();
-              else void startRecording();
-            }}
+            onPress={isRecording ? stopRecording : startRecording}
             disabled={isSaving}
             style={({ pressed }) => [
               styles.cta,

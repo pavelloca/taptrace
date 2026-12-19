@@ -313,7 +313,7 @@ export function useTypingCapture(width: number, height: number) {
 
     if (flushed && endOk) {
       setPhase('saved');
-      setSaved({ id: session.id, keys: totals.keys, seconds });
+      setSaved({ id: session.id, seconds });
       setReceiverOnline(true);
     } else {
       setPhase('error');

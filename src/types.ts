@@ -8,6 +8,5 @@ export type CaptureStats = {
 
 export type SavedSession = {
   id: string;
-  keys: number;
   seconds: number;
 };

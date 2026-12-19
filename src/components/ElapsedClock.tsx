@@ -31,7 +31,7 @@ export function ElapsedClock({ startedAt, running }: Props) {
   return (
     <Text
       style={[styles.clock, startedAt == null && styles.idle]}
-      accessibilityLabel={`Elapsed time ${secs} seconds`}
+      accessibilityLabel={`Elapsed time ${mins} minutes, ${secs} seconds`}
     >
       {label}
     </Text>

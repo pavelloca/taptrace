@@ -10,21 +10,20 @@ const IDLE: number[] = new Array(BARS).fill(2);
 
 /** Peak-preserving bucketing of dynamic accel magnitude (g) into bar heights. */
 function toHeights(samples: number[]): number[] {
-  const recent = samples.length > WINDOW ? samples.slice(samples.length - WINDOW) : samples;
-  const src = new Array<number>(Math.max(BARS, recent.length)).fill(0);
-  const off = src.length - recent.length;
-  for (let i = 0; i < recent.length; i++) src[off + i] = recent[i];
-
-  const out: number[] = [];
-  for (let b = 0; b < BARS; b++) {
-    const i0 = Math.floor((b * src.length) / BARS);
-    const i1 = Math.max(i0 + 1, Math.floor(((b + 1) * src.length) / BARS));
-    let mx = 0;
-    for (let i = i0; i < i1 && i < src.length; i++) if (src[i] > mx) mx = src[i];
-    const h = Math.min(1, Math.sqrt(mx / FULL_SCALE_G));
-    out.push(Math.max(2, Math.round(h * HEIGHT)));
+  const width = Math.max(BARS, Math.min(WINDOW, samples.length));
+  const offset = samples.length - width;
+  const heights: number[] = [];
+  for (let bar = 0; bar < BARS; bar++) {
+    const start = offset + Math.floor(bar * width / BARS);
+    const end = offset + Math.floor((bar + 1) * width / BARS);
+    let peak = 0;
+    for (let i = Math.max(0, start); i < end; i++) {
+      peak = Math.max(peak, samples[i]);
+    }
+    const fraction = Math.min(1, Math.sqrt(peak / FULL_SCALE_G));
+    heights.push(Math.max(2, Math.round(fraction * HEIGHT)));
   }
-  return out;
+  return heights;
 }
 
 type Props = {
