@@ -46,6 +46,13 @@ base URL (without `/health`) and restart Expo. See [`.env.example`](.env.example
 in seconds. Acceleration includes gravity and is measured in g. Angular
 velocity is measured in rad/s.
 
+A real 29.4-second recording is in
+[`examples/english-session`](examples/english-session/). Give Astra only
+[`sensors.json`](examples/english-session/sensors.json): the model must
+determine what was typed from the motion data, so
+[`answer.txt`](examples/english-session/answer.txt) is only for checking its
+result and must not be given to it.
+
 ## Receiver
 
 `POST /ingest` accepts [session events](src/lib/protocol.ts). The app sends
