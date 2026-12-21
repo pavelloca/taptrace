@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Taptrace receiver: accepts session events from the app on `/ingest` and
-// writes one JSON capture per completed session to `captures/<sessionId>.json`.
+// writes two JSON files per completed session: sensors-only
+// `captures/<sessionId>.json` and ground-truth
+// `captures/<sessionId>.truth.json`.
 //
 // Run:  npm run receiver
 //       PORT=8011 node receiver/server.mjs
@@ -75,9 +77,9 @@ function logIngest(logger, result) {
     }
   } else if (result.kind === 'session_end') {
     logger.log(
-      `${prefix} saved ${result.savedFile} (${result.totalKeys} keys, ` +
-        `${result.totalAccelerometer} accel, ${result.totalGyroscope} gyro, ` +
-        `${(result.durationMs / 1000).toFixed(1)} s)`,
+      `${prefix} saved ${result.savedFile} + ${result.savedTruthFile} ` +
+        `(${result.totalKeys} keys, ${result.totalAccelerometer} accel, ` +
+        `${result.totalGyroscope} gyro, ${(result.durationMs / 1000).toFixed(1)} s)`,
     );
   }
 }

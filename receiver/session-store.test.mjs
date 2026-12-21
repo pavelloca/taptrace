@@ -70,7 +70,7 @@ describe('SessionStore', () => {
     rmSync(capturesDir, { recursive: true, force: true });
   });
 
-  test('assembles a complete session into captures/<id>.json', () => {
+  test('writes a sensors-only capture and a separate truth file', () => {
     store.ingest(sessionStart());
     const firstKey = {
       tMs: 120.5,
@@ -93,10 +93,14 @@ describe('SessionStore', () => {
     assert.equal(result.kind, 'session_end');
     assert.equal(result.duplicate, false);
     assert.equal(result.savedFile, `${SESSION_ID}.json`);
+    assert.equal(result.savedTruthFile, `${SESSION_ID}.truth.json`);
 
     const filePath = path.join(capturesDir, `${SESSION_ID}.json`);
+    const truthPath = path.join(capturesDir, `${SESSION_ID}.truth.json`);
     assert.ok(existsSync(filePath));
+    assert.ok(existsSync(truthPath));
     const capture = JSON.parse(readFileSync(filePath, 'utf8'));
+    const truth = JSON.parse(readFileSync(truthPath, 'utf8'));
 
     assert.equal(capture.schemaVersion, CAPTURE_SCHEMA_VERSION);
     assert.equal(capture.sessionId, SESSION_ID);
@@ -108,16 +112,26 @@ describe('SessionStore', () => {
     assert.deepEqual(capture.screen, { width: 393, height: 852 });
     assert.equal(capture.sensorIntervalMs, 10);
     assert.equal(capture.keyboard, 'system');
-    assert.equal(capture.text, 'привет 👋');
-    assert.deepEqual(capture.counts, { accelerometer: 2, gyroscope: 2, keys: 2 });
+    assert.equal(Object.hasOwn(capture, 'text'), false);
+    assert.equal(Object.hasOwn(capture, 'keys'), false);
+    assert.deepEqual(capture.counts, { accelerometer: 2, gyroscope: 2 });
+    assert.deepEqual(Object.keys(capture.columns).sort(), ['accelerometer', 'gyroscope']);
     assert.deepEqual(capture.columns.accelerometer, ['tMs', 'sensorTimeS', 'x', 'y', 'z']);
     assert.equal(capture.accelerometer.length, 2);
     assert.deepEqual(capture.accelerometer[1], [500, 101.1, 0.02, -0.64, -0.78]);
     assert.deepEqual(capture.gyroscope[0], [0, 100.49, 0.02, -0.03, 0.01]);
-    assert.deepEqual(capture.keys, [
-      firstKey,
-      { tMs: 600, key: 'backspace', inserted: '', removed: 1, at: 0, textLen: 0 },
-    ]);
+
+    assert.deepEqual(truth, {
+      schemaVersion: CAPTURE_SCHEMA_VERSION,
+      sessionId: SESSION_ID,
+      counts: { keys: 2 },
+      columns: { keys: ['tMs', 'key', 'inserted', 'removed', 'at', 'textLen'] },
+      text: 'привет 👋',
+      keys: [
+        firstKey,
+        { tMs: 600, key: 'backspace', inserted: '', removed: 1, at: 0, textLen: 0 },
+      ],
+    });
 
     assert.deepEqual(store.listSessions(), [
       {
@@ -148,13 +162,16 @@ describe('SessionStore', () => {
     store.ingest(batch(0));
     store.ingest(sessionEnd());
     const file = path.join(capturesDir, `${SESSION_ID}.json`);
+    const truthFile = path.join(capturesDir, `${SESSION_ID}.truth.json`);
     const original = readFileSync(file);
+    const originalTruth = readFileSync(truthFile);
     const restarted = new SessionStore({ capturesDir });
     assert.equal(restarted.ingest(sessionEnd()).duplicate, true);
     for (const event of [sessionStart(), batch(0), sessionEnd({ text: 'another session' })]) {
       assert.throws(() => restarted.ingest(event), { status: 409 });
     }
     assert.deepEqual(readFileSync(file), original);
+    assert.deepEqual(readFileSync(truthFile), originalTruth);
   });
 
   test('ignores a duplicate session_start but keeps the first one', () => {
@@ -178,20 +195,24 @@ describe('SessionStore', () => {
     const capture = JSON.parse(
       readFileSync(path.join(capturesDir, `${SESSION_ID}.json`), 'utf8'),
     );
+    const truth = JSON.parse(
+      readFileSync(path.join(capturesDir, `${SESSION_ID}.truth.json`), 'utf8'),
+    );
     assert.equal(capture.device, null);
     assert.equal(capture.screen, null);
     assert.equal(capture.startedAt, new Date(receivedAt).toISOString());
-    assert.equal(capture.text, 'abc');
+    assert.equal(truth.text, 'abc');
     assert.equal(capture.counts.accelerometer, 1);
   });
 
-  test('lists only saved session files, newest first', () => {
+  test('lists only saved sensor captures, newest first', () => {
     writeFileSync(path.join(capturesDir, 'not-a-session.tmp'), 'x');
     store.ingest(sessionStart());
     store.ingest(sessionEnd());
     store.ingest(sessionStart({ sessionId: 's_20261219_000000', startedAt: STARTED_AT + 1000 }));
     store.ingest(sessionEnd({ sessionId: 's_20261219_000000' }));
 
+    assert.ok(existsSync(path.join(capturesDir, `${SESSION_ID}.truth.json`)));
     const sessions = store.listSessions();
     assert.equal(sessions.length, 2);
     assert.deepEqual(

@@ -1,12 +1,24 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 
 /** Version of the `/ingest` wire protocol accepted by this receiver. */
 export const PROTOCOL_VERSION = 1;
 
-/** Version of the final `captures/<sessionId>.json` document schema. */
-export const CAPTURE_SCHEMA_VERSION = 1;
+/** Version of the `captures/<sessionId>.json` and `.truth.json` document schemas. */
+export const CAPTURE_SCHEMA_VERSION = 2;
+
+const TRUTH_SUFFIX = '.truth.json';
 
 const EVENT_KINDS = new Set(['session_start', 'batch', 'session_end']);
 const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
@@ -126,7 +138,6 @@ function buildCapture(session, end) {
     counts: {
       accelerometer: session.accelerometer.length,
       gyroscope: session.gyroscope.length,
-      keys: session.keys.length,
     },
     units: {
       timeMs: 'milliseconds since session start',
@@ -137,18 +148,32 @@ function buildCapture(session, end) {
     columns: {
       accelerometer: ['tMs', 'sensorTimeS', 'x', 'y', 'z'],
       gyroscope: ['tMs', 'sensorTimeS', 'x', 'y', 'z'],
+    },
+    accelerometer: session.accelerometer,
+    gyroscope: session.gyroscope,
+  };
+}
+
+function buildTruth(session, end) {
+  return {
+    schemaVersion: CAPTURE_SCHEMA_VERSION,
+    sessionId: session.sessionId,
+    counts: {
+      keys: session.keys.length,
+    },
+    columns: {
       keys: ['tMs', 'key', 'inserted', 'removed', 'at', 'textLen'],
     },
     text: end.text,
-    accelerometer: session.accelerometer,
-    gyroscope: session.gyroscope,
     keys: session.keys,
   };
 }
 
 /**
- * Collects incoming session events in memory and writes one self-contained
- * JSON file per completed session (`captures/<sessionId>.json`).
+ * Collects incoming session events in memory and writes two self-contained
+ * JSON files per completed session: a sensors-only `captures/<sessionId>.json`
+ * and a ground-truth `captures/<sessionId>.truth.json` with the typed text and
+ * key edits.
  */
 export class SessionStore {
   constructor({ capturesDir }) {
@@ -170,12 +195,16 @@ export class SessionStore {
     }
 
     const file = path.join(this.capturesDir, `${sessionId}.json`);
+    const truthFile = path.join(this.capturesDir, `${sessionId}${TRUTH_SUFFIX}`);
     const active = this.sessions.get(sessionId);
     if (!active && existsSync(file)) {
       if (kind === 'session_end') {
         const saved = JSON.parse(readFileSync(file, 'utf8'));
+        const savedTruth = existsSync(truthFile)
+          ? JSON.parse(readFileSync(truthFile, 'utf8'))
+          : null;
         if (Date.parse(saved.endedAt) === event.endedAt && saved.durationMs === event.durationMs &&
-            saved.text === event.text) {
+            savedTruth !== null && savedTruth.text === event.text) {
           return { sessionId, kind, duplicate: true };
         }
       }
@@ -203,7 +232,7 @@ export class SessionStore {
       return result;
     }
 
-    return this.#ingestSessionEnd(session, event, file);
+    return this.#ingestSessionEnd(session, event, file, truthFile);
   }
 
   #ingestBatch(session, event) {
@@ -234,21 +263,34 @@ export class SessionStore {
     };
   }
 
-  #ingestSessionEnd(session, event, finalPath) {
+  #ingestSessionEnd(session, event, finalPath, truthPath) {
     assertString(event.text, 'text');
     assertFiniteNumber(event.durationMs, 'durationMs');
     assertTimestamp(event.endedAt, 'endedAt');
     const capture = buildCapture(session, event);
-    const tempPath = path.join(this.capturesDir, `.${randomUUID()}.tmp`);
+    const truth = buildTruth(session, event);
+    const tempCapture = path.join(this.capturesDir, `.${randomUUID()}.tmp`);
+    const tempTruth = path.join(this.capturesDir, `.${randomUUID()}.tmp`);
     try {
-      writeFileSync(tempPath, `${JSON.stringify(capture)}\n`, { flag: 'wx', mode: 0o600 });
-      // Publish a complete file without replacing a capture from another receiver.
-      linkSync(tempPath, finalPath);
-    } catch (error) {
-      if (error.code === 'EEXIST') throw new IngestError(409, 'session already saved');
-      throw error;
+      writeFileSync(tempCapture, `${JSON.stringify(capture)}\n`, { flag: 'wx', mode: 0o600 });
+      writeFileSync(tempTruth, `${JSON.stringify(truth)}\n`, { flag: 'wx', mode: 0o600 });
+      try {
+        // Publish the sensors-only capture without replacing another receiver's file.
+        linkSync(tempCapture, finalPath);
+      } catch (error) {
+        if (error.code === 'EEXIST') throw new IngestError(409, 'session already saved');
+        throw error;
+      }
+      try {
+        rmSync(truthPath, { force: true });
+        renameSync(tempTruth, truthPath);
+      } catch (error) {
+        rmSync(finalPath, { force: true });
+        throw error;
+      }
     } finally {
-      rmSync(tempPath, { force: true });
+      rmSync(tempCapture, { force: true });
+      rmSync(tempTruth, { force: true });
     }
 
     this.sessions.delete(session.sessionId);
@@ -257,18 +299,24 @@ export class SessionStore {
       sessionId: session.sessionId,
       kind: 'session_end',
       duplicate: false,
-      totalKeys: capture.counts.keys,
+      totalKeys: truth.counts.keys,
       totalAccelerometer: capture.counts.accelerometer,
       totalGyroscope: capture.counts.gyroscope,
       durationMs: capture.durationMs,
       savedFile: path.basename(finalPath),
+      savedTruthFile: path.basename(truthPath),
     };
   }
 
   /** Saved sessions, newest first. */
   listSessions() {
     return readdirSync(this.capturesDir, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && entry.name.endsWith('.json'))
+      .filter(
+        (entry) =>
+          entry.isFile() &&
+          entry.name.endsWith('.json') &&
+          !entry.name.endsWith(TRUTH_SUFFIX),
+      )
       .map((entry) => {
         const filePath = path.join(this.capturesDir, entry.name);
         const info = statSync(filePath);

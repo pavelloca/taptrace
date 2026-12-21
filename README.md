@@ -4,7 +4,8 @@
 
 Taptrace records phone motion and text on the same timeline. Start a session,
 type in the app, then tap **Stop & save**. A Node.js receiver on your computer
-writes one file: `captures/<sessionId>.json`.
+writes two files: `captures/<sessionId>.json` with the sensor streams, and
+`captures/<sessionId>.truth.json` with the typed text and edit history.
 
 The app reads the accelerometer and gyroscope and observes changes to its own
 text field. A paste or replacement can produce a single edit containing several
@@ -32,19 +33,35 @@ base URL (without `/health`) and restart Expo. See [`.env.example`](.env.example
 
 ## What's in a capture?
 
+Each completed session is saved as two files.
+
+### `captures/<sessionId>.json` — sensors
+
+This file contains no typed text and no key labels, so it can be given to a
+model.
+
 | Field | Contents |
 | --- | --- |
 | `schemaVersion`, `sessionId` | File format version and recording identifier |
 | `startedAt`, `endedAt`, `durationMs` | UTC timestamps and elapsed recording time in milliseconds |
 | `app`, `device`, `screen`, `keyboard`, `sensorIntervalMs` | Capture configuration and device metadata |
 | `accelerometer`, `gyroscope` | Independent arrays of `[tMs, sensorTimeS, x, y, z]` samples |
-| `keys` | Text edits: `tMs`, `key`, `inserted`, `removed`, `at`, `textLen`. Positions and lengths count Unicode code points. |
-| `text` | Final contents of the text field |
 | `counts`, `columns`, `units` | Array sizes, field names, and measurement units |
 
 `tMs` uses the session clock; `sensorTimeS` is the timestamp from the sensor,
 in seconds. Acceleration includes gravity and is measured in g. Angular
 velocity is measured in rad/s.
+
+### `captures/<sessionId>.truth.json` — ground truth
+
+Do not give this file to a model: it contains the answer.
+
+| Field | Contents |
+| --- | --- |
+| `schemaVersion`, `sessionId` | File format version and recording identifier |
+| `keys` | Text edits: `tMs`, `key`, `inserted`, `removed`, `at`, `textLen`. Positions and lengths count Unicode code points. |
+| `text` | Final contents of the text field |
+| `counts`, `columns` | Key edit count and field names |
 
 A real 29.4-second recording is in
 [`examples/english-session`](examples/english-session/). Give Astra only
@@ -56,9 +73,10 @@ result and must not be given to it.
 ## Receiver
 
 `POST /ingest` accepts [session events](src/lib/protocol.ts). The app sends
-batches every 500 ms. The receiver buffers them in memory and publishes the
-JSON file when the session ends. Stopping the receiver mid-session loses the
-buffered data. `GET /health` reports status; `GET /sessions` lists saved files.
+batches every 500 ms. The receiver buffers them in memory and publishes both
+JSON files when the session ends. Stopping the receiver mid-session loses the
+buffered data. `GET /health` reports status; `GET /sessions` lists saved sensor
+captures.
 
 | Setting | Default | Used by |
 | --- | --- | --- |
@@ -68,9 +86,9 @@ buffered data. `GET /health` reports status; `GET /sessions` lists saved files.
 | `RECEIVER_PORT` | `8010` | Metro proxy's local destination when using an Expo tunnel |
 
 The receiver has no authentication. Use a trusted network; tunneling Metro
-also exposes the proxied receiver routes. Files include the actual text and edit
-history, including deleted characters. The default `captures/` directory is
-gitignored.
+also exposes the proxied receiver routes. Truth files include the actual text
+and edit history, including deleted characters; sensor captures contain neither.
+The default `captures/` directory is gitignored.
 
 ## Development
 

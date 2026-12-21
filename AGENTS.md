@@ -23,7 +23,7 @@ Run lint, typecheck, and tests before declaring any task done.
 - `App.tsx` → `src/screens/CaptureScreen.tsx` — the only screen.
 - `src/hooks/useTypingCapture.ts` — capture engine: sensor subscriptions, text diffing, batching, start/stop.
 - `src/lib/` — pure helpers (`receiver-url`, `text-diff`, `session-id`, `time`), transport, and the `/ingest` protocol (`protocol.ts`).
-- `receiver/session-store.mjs` — validates events, deduplicates batch `seq`, merges samples/keys, writes `captures/<sessionId>.json`.
+- `receiver/session-store.mjs` — validates events, deduplicates batch `seq`, merges samples/keys, writes sensors-only `captures/<sessionId>.json` and ground-truth `captures/<sessionId>.truth.json`.
 - `receiver/server.mjs` — HTTP layer (`/health`, `/sessions`, `/ingest`).
 - `metro.config.js` — proxies `/health`, `/ingest`, `/sessions` to the local receiver so Expo tunnels work.
 

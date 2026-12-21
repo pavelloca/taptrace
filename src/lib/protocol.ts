@@ -8,6 +8,10 @@
  * - `tMs` is milliseconds since session start on the JS monotonic clock.
  * - `sensorTimeS` is the native CoreMotion timestamp (seconds since boot) and
  *   lets analyses align samples to keystrokes without JS scheduling jitter.
+ *
+ * The receiver splits a completed session into a sensors-only
+ * `captures/<sessionId>.json` and a ground-truth
+ * `captures/<sessionId>.truth.json` holding `keys` and `text`.
  */
 export const PROTOCOL_VERSION = 1;
 

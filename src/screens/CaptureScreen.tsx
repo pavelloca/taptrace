@@ -76,7 +76,7 @@ export function CaptureScreen() {
   if (receiverOnline !== null) receiverLabel = receiverOnline ? 'Receiver online' : 'Receiver offline';
 
   let stateTitle = 'Ready to record';
-  let stateSub = 'Type on the keyboard. Motion and text are saved as JSON on your computer.';
+  let stateSub = 'Type on the keyboard. Motion and text are saved to separate JSON files on your computer.';
   if (isRecording) {
     stateTitle = 'Recording';
     stateSub = 'Motion samples and edits to this text are timestamped.';

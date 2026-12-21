@@ -5,7 +5,7 @@ import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 
 import { createReceiverServer } from './server.mjs';
-import { PROTOCOL_VERSION, SessionStore } from './session-store.mjs';
+import { CAPTURE_SCHEMA_VERSION, PROTOCOL_VERSION, SessionStore } from './session-store.mjs';
 
 const silentLogger = { log() {}, error() {} };
 
@@ -35,6 +35,7 @@ describe('receiver HTTP API', () => {
     assert.equal(body.ok, true);
     assert.equal(body.service, 'taptrace-receiver');
     assert.equal(body.protocolVersion, PROTOCOL_VERSION);
+    assert.equal(body.captureSchemaVersion, CAPTURE_SCHEMA_VERSION);
   });
 
   test('POST /ingest persists a session and GET /sessions lists it', async () => {
